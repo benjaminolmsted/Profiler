@@ -1,24 +1,7 @@
 import { useState } from 'react'
 import LoadingScreen from './LoadingScreen'
+import ScoreBarRow from './ScoreBarRow'
 import { buildParagraphPrompt } from '../prompts/anthropicPrompts'
-
-function BarRow({ label, value, max }) {
-  const pct = Math.min(100, Math.max(0, (value / max) * 100))
-  return (
-    <div className="mb-4">
-      <div className="mb-1 flex justify-between text-xs font-normal text-[#a3a3a3]">
-        <span>{label}</span>
-        <span>{typeof value === 'number' ? value.toFixed(2) : '—'}</span>
-      </div>
-      <div className="h-[3px] w-full bg-[#262626]">
-        <div
-          className="h-[3px] bg-[#e5e5e5] transition-[width]"
-          style={{ width: `${pct}%` }}
-        />
-      </div>
-    </div>
-  )
-}
 
 function StarRow({ n }) {
   return (
@@ -40,6 +23,8 @@ export default function Profile({
 }) {
   const [writing, setWriting] = useState(false)
   const [err, setErr] = useState(null)
+  const [copyInsightsActive, setCopyInsightsActive] = useState(false)
+  const [exportJsonActive, setExportJsonActive] = useState(false)
 
   const { schwartz, bigfive, darktriad, ncs } = results
 
@@ -50,14 +35,15 @@ export default function Profile({
       max: 9,
     })) ?? []
 
-  const mostlyRight = guesses.filter((g) => g.accuracy >= 4).length
-
   const handleParagraph = async () => {
     setErr(null)
     setWriting(true)
     try {
       const text = await callAnthropic(
-        buildParagraphPrompt(results, rankedSentences),
+        buildParagraphPrompt(
+          { ...results, guesses },
+          rankedSentences ?? [],
+        ),
       )
       setParagraph(text)
     } catch (e) {
@@ -83,6 +69,45 @@ export default function Profile({
     )
     .join('\n')
 
+  // Hover matches Generate paragraph; "pressed" flash must differ from hover or it looks like a noop.
+  const insightButtonClass = (pressed) =>
+    `rounded-lg border px-4 py-2 text-sm font-medium transition-[background-color,border-color,transform] duration-150 active:scale-[0.98] ${
+      pressed
+        ? 'border-[#525252] bg-[#262626]'
+        : 'border-[#404040] hover:bg-[#141414]'
+    }`
+
+  const handleCopyInsights = async () => {
+    setCopyInsightsActive(true)
+    window.setTimeout(() => setCopyInsightsActive(false), 450)
+    try {
+      await navigator.clipboard.writeText(insightsPlain)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const exportJson = () => {
+    setExportJsonActive(true)
+    window.setTimeout(() => setExportJsonActive(false), 450)
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      results,
+      guesses,
+      rankedSentences: rankedSentences ?? [],
+      paragraph: paragraph ?? null,
+    }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json',
+    })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `profiler-profile-${new Date().toISOString().slice(0, 10)}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
   return (
     <div className="mx-auto w-full max-w-[560px] px-4 pb-24 pt-10">
       <h2 className="mb-10 text-xl font-medium text-[#fafafa]">Your profile</h2>
@@ -93,7 +118,7 @@ export default function Profile({
         </h3>
         {schwartz &&
           Object.entries(schwartz).map(([k, v]) => (
-            <BarRow key={k} label={k} value={v} max={6} />
+            <ScoreBarRow key={k} label={k} value={v} max={6} />
           ))}
       </section>
 
@@ -101,7 +126,7 @@ export default function Profile({
         <h3 className="mb-4 text-sm font-medium text-[#a3a3a3]">Big Five</h3>
         {bigfive &&
           Object.entries(bigfive).map(([k, v]) => (
-            <BarRow key={k} label={k} value={v} max={5} />
+            <ScoreBarRow key={k} label={k} value={v} max={5} />
           ))}
       </section>
 
@@ -109,7 +134,7 @@ export default function Profile({
         <h3 className="mb-4 text-sm font-medium text-[#a3a3a3]">Dark Triad</h3>
         {darktriad &&
           Object.entries(darktriad).map(([k, v]) => (
-            <BarRow key={k} label={k} value={v} max={9} />
+            <ScoreBarRow key={k} label={k} value={v} max={9} />
           ))}
       </section>
 
@@ -118,7 +143,7 @@ export default function Profile({
           Need for Cognition
         </h3>
         {typeof ncs === 'number' ? (
-          <BarRow label="NCS (mean)" value={ncs} max={9} />
+          <ScoreBarRow label="NCS (mean)" value={ncs} max={9} />
         ) : null}
       </section>
 
@@ -128,7 +153,7 @@ export default function Profile({
           How strongly each ranked sentence fits (derived from rank order).
         </p>
         {alignmentBars.map((row, i) => (
-          <BarRow
+          <ScoreBarRow
             key={i}
             label={row.label}
             value={row.value}
@@ -185,12 +210,9 @@ export default function Profile({
       </section>
 
       <section className="border-t border-[#262626] pt-12">
-        <h3 className="mb-2 text-lg font-medium text-[#fafafa]">
-          How well did I know you?
+        <h3 className="mb-8 text-lg font-medium text-[#fafafa]">
+          How well did the AI guess from survey results?
         </h3>
-        <p className="mb-8 text-sm text-[#a3a3a3]">
-          I got {mostlyRight} out of 4 mostly right (rated 4 or 5).
-        </p>
         <div className="mb-8 space-y-4">
           {[...guesses]
             .sort((a, b) => b.accuracy - a.accuracy)
@@ -211,13 +233,22 @@ export default function Profile({
               </div>
             ))}
         </div>
-        <button
-          type="button"
-          className="rounded-lg border border-[#404040] px-4 py-2 text-sm hover:bg-[#141414]"
-          onClick={() => copyText(insightsPlain)}
-        >
-          Copy insights
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className={insightButtonClass(copyInsightsActive)}
+            onClick={handleCopyInsights}
+          >
+            Copy insights
+          </button>
+          <button
+            type="button"
+            className={insightButtonClass(exportJsonActive)}
+            onClick={exportJson}
+          >
+            Export JSON
+          </button>
+        </div>
       </section>
     </div>
   )

@@ -52,7 +52,7 @@ export default function SurveyShell({
   const currentAnswer = answers[index]
 
   return (
-    <div className="mx-auto w-full max-w-[560px] px-4 pb-16 pt-8">
+    <div className="mx-auto w-full max-w-[400px] px-4 pb-16 pt-8">
       <div
         className="mb-8 h-[3px] w-full overflow-hidden rounded-full bg-[#262626]"
         role="progressbar"
@@ -74,22 +74,28 @@ export default function SurveyShell({
         {current}
       </p>
 
-      <div className="mb-4 flex flex-wrap gap-2">
-        {Array.from({ length: scale }, (_, k) => k + 1).map((n) => (
-          <button
-            key={n}
-            type="button"
-            className={`${btn} ${currentAnswer === n ? btnSelected : ''}`}
-            onClick={() => handlePick(n)}
-          >
-            {n}
-          </button>
-        ))}
-      </div>
-
-      <div className="mb-10 flex justify-between text-xs text-[#a3a3a3]">
-        <span>{scaleLabels[0]}</span>
-        <span>{scaleLabels[1]}</span>
+      <div className="mb-2 w-full">
+        <div
+          className="grid w-full gap-2"
+          style={{
+            gridTemplateColumns: `repeat(${scale}, minmax(0, 1fr))`,
+          }}
+        >
+          {Array.from({ length: scale }, (_, k) => k + 1).map((n) => (
+            <button
+              key={n}
+              type="button"
+              className={`${btn} min-w-0 w-full max-w-full shrink px-2 ${currentAnswer === n ? btnSelected : ''}`}
+              onClick={() => handlePick(n)}
+            >
+              {n}
+            </button>
+          ))}
+        </div>
+        <div className="mt-3 flex w-full gap-3 text-xs font-normal leading-tight text-[#a3a3a3]">
+          <span className="min-w-0 flex-1 text-left">{scaleLabels[0]}</span>
+          <span className="min-w-0 flex-1 text-right">{scaleLabels[1]}</span>
+        </div>
       </div>
 
       <div className="flex gap-3">
