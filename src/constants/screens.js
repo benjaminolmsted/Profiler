@@ -1,0 +1,18 @@
+export const SCREEN = {
+  WELCOME: 'welcome',
+  SCHWARTZ: 'schwartz',
+  LOADING_GUESS_1: 'loading_guess_1',
+  GUESS_1: 'guess_1',
+  BIGFIVE: 'bigfive',
+  LOADING_GUESS_2: 'loading_guess_2',
+  GUESS_2: 'guess_2',
+  DARKTRIAD: 'darktriad',
+  LOADING_GUESS_3: 'loading_guess_3',
+  GUESS_3: 'guess_3',
+  NCS: 'ncs',
+  LOADING_GUESS_4: 'loading_guess_4',
+  GUESS_4: 'guess_4',
+  LOADING_SENTENCES: 'loading_sentences',
+  PAIRWISE: 'pairwise',
+  PROFILE: 'profile',
+}
