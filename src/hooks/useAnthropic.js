@@ -1,10 +1,25 @@
 import { useCallback, useState } from 'react'
 
-/** Replace with Supabase Edge Function or env; placeholder for local dev */
-export const ANTHROPIC_API_KEY = 'YOUR_ANTHROPIC_KEY_HERE'
-
-const MODEL = 'claude-sonnet-4-20250514'
+/**
+ * Dev: Vite proxy → api.anthropic.com with key from .env (never bundled).
+ * Netlify: same path is rewritten in netlify.toml → serverless function (key in Netlify env only).
+ */
+const MESSAGES_PATH = '/api/anthropic/messages'
+/** Claude API alias (Opus). Previously: claude-sonnet-4-6. */
+const MODEL = 'claude-opus-4-7'
 const MAX_TOKENS = 1000
+
+function messageFromAnthropicError(data, status) {
+  const err = data?.error
+  const m = err?.message
+  if (typeof m === 'string') return m
+  if (m != null) return JSON.stringify(m)
+  if (typeof err?.type === 'string') {
+    return status ? `${err.type} (${status})` : err.type
+  }
+  if (typeof data?.message === 'string') return data.message
+  return `Request failed (${status})`
+}
 
 export function useAnthropic() {
   const [loading, setLoading] = useState(false)
@@ -16,12 +31,10 @@ export function useAnthropic() {
     setError(null)
     setLoading(true)
     try {
-      const res = await fetch('https://api.anthropic.com/v1/messages', {
+      const res = await fetch(MESSAGES_PATH, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-api-key': ANTHROPIC_API_KEY,
-          'anthropic-version': '2023-06-01',
         },
         body: JSON.stringify({
           model: MODEL,
@@ -31,11 +44,7 @@ export function useAnthropic() {
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
-        const msg =
-          data?.error?.message ||
-          data?.message ||
-          `Request failed (${res.status})`
-        throw new Error(msg)
+        throw new Error(messageFromAnthropicError(data, res.status))
       }
       const block = data?.content?.[0]
       const text =

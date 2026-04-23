@@ -1,0 +1,16 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+  functions = "netlify/functions"
+
+# API must be before the SPA fallback
+[[redirects]]
+  from = "/api/anthropic/messages"
+  to = "/.netlify/functions/anthropic-messages"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

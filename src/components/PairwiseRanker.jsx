@@ -31,7 +31,7 @@ function computeState(pool, history) {
 const cardBtn =
   'rounded-[10px] border border-[#404040] bg-[#141414] p-4 text-left text-sm font-normal leading-relaxed text-[#e5e5e5] transition-colors hover:bg-[#1a1a1a]'
 
-export default function PairwiseRanker({ sentences, onComplete }) {
+export default function PairwiseRanker({ sentences, onComplete, onGoHome }) {
   const [pool, setPool] = useState(() => [...sentences])
   const [deleted, setDeleted] = useState([])
   const [history, setHistory] = useState([])
@@ -86,6 +86,15 @@ export default function PairwiseRanker({ sentences, onComplete }) {
 
   return (
     <div className="mx-auto w-full max-w-[560px] px-4 pb-16 pt-8">
+      {typeof onGoHome === 'function' ? (
+        <button
+          type="button"
+          onClick={onGoHome}
+          className="mb-6 text-sm text-[#a3a3a3] transition-colors hover:text-[#fafafa]"
+        >
+          ← Home
+        </button>
+      ) : null}
       <p className="mb-8 text-center text-sm text-[#a3a3a3]">
         About {remaining} comparisons remaining (estimate)
       </p>

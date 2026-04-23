@@ -5,13 +5,20 @@ const btn =
 
 const btnSel = 'bg-[#fafafa] text-[#111] border-[#fafafa]'
 
-export default function GuessScreen({ statement, onComplete }) {
+const actionBtn =
+  'rounded-lg border border-[#404040] px-4 py-2.5 text-sm font-medium transition-colors hover:bg-[#1a1a1a]'
+
+export default function GuessScreen({
+  statement,
+  onComplete,
+  onGuessAgain,
+  continueLabel = 'Continue to next section',
+}) {
   const [picked, setPicked] = useState(null)
 
-  const handle = (n) => {
+  const pick = (n) => {
     if (picked != null) return
     setPicked(n)
-    setTimeout(() => onComplete(n), 300)
   }
 
   return (
@@ -28,12 +35,27 @@ export default function GuessScreen({ statement, onComplete }) {
             key={n}
             type="button"
             className={`${btn} ${picked === n ? btnSel : ''}`}
-            onClick={() => handle(n)}
+            onClick={() => pick(n)}
           >
             {n}
           </button>
         ))}
       </div>
+
+      {picked != null ? (
+        <div className="mt-12 flex flex-wrap items-center justify-center gap-3">
+          <button type="button" className={actionBtn} onClick={onGuessAgain}>
+            Guess again
+          </button>
+          <button
+            type="button"
+            className={`${actionBtn} border-[#fafafa] bg-[#fafafa] text-[#111] hover:bg-[#e5e5e5]`}
+            onClick={() => onComplete(picked)}
+          >
+            {continueLabel}
+          </button>
+        </div>
+      ) : null}
     </div>
   )
 }

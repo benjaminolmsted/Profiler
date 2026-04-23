@@ -2,21 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SCREEN } from './constants/screens'
 import { useAnthropic } from './hooks/useAnthropic'
 import {
-  buildGuess1Prompt,
-  buildGuess2Prompt,
-  buildGuess3Prompt,
-  buildGuess4Prompt,
+  buildIncrementalGuessPrompt,
   buildSentencesPrompt,
 } from './prompts/anthropicPrompts'
 import { parseSentenceLines } from './utils/parseSentences'
 import { fallbackSentences } from './data/fallbackSentences'
 import { SKIPPED_GUESS } from './constants/skippedGuess'
 import WelcomeScreen from './components/WelcomeScreen'
+import HomeScreen from './components/HomeScreen'
 import SurveyResultsScreen from './components/SurveyResultsScreen'
 import LoadingScreen from './components/LoadingScreen'
 import GuessScreen from './components/GuessScreen'
 import PairwiseRanker from './components/PairwiseRanker'
-import Profile from './components/Profile'
 import SchwartzSurvey from './components/surveys/SchwartzSurvey'
 import BigFiveSurvey from './components/surveys/BigFiveSurvey'
 import DarkTriadSurvey from './components/surveys/DarkTriadSurvey'
@@ -29,25 +26,61 @@ import {
   readLastEmailPrefill,
   saveProfilerSnapshot,
 } from './utils/profileStorage'
-
-const SCREEN_SET = new Set(Object.values(SCREEN))
+import { canAppendGuess } from './utils/guessFlow'
+import { appendSurveyRun, getLatestResults } from './utils/surveyHistory'
+import { migrateProfilerSnapshotData } from './utils/migrateProfilerSnapshot'
 
 export default function App() {
   const { callAnthropic } = useAnthropic()
   const [retryKey, setRetryKey] = useState(0)
   const [currentScreen, setScreen] = useState(SCREEN.WELCOME)
   const [email, setEmail] = useState(() => readLastEmailPrefill())
-  const [results, setResults] = useState({
-    schwartz: null,
-    bigfive: null,
-    darktriad: null,
-    ncs: null,
-  })
+  const [surveyHistory, setSurveyHistory] = useState(() => ({
+    schwartz: [],
+    bigfive: [],
+    darktriad: [],
+    ncs: [],
+  }))
+  const results = useMemo(
+    () => getLatestResults(surveyHistory),
+    [surveyHistory],
+  )
   const [guesses, setGuesses] = useState([])
-  const [sentences, setSentences] = useState([])
+  /** Each sentence API run (append-only); derived `sentences` is latest run. */
+  const [sentenceGenerations, setSentenceGenerations] = useState([])
+  const sentences = useMemo(
+    () =>
+      sentenceGenerations.length > 0
+        ? sentenceGenerations[sentenceGenerations.length - 1].lines
+        : [],
+    [sentenceGenerations],
+  )
   const [rankedSentences, setRankedSentences] = useState([])
-  const [paragraph, setParagraph] = useState('')
+  /** Newest first: pairwise completions + superseded rankings when sentence set changes. */
+  const [rankedSentencesHistory, setRankedSentencesHistory] = useState([])
+  /** Append-only paragraph generations (oldest → newest). */
+  const [paragraphSegments, setParagraphSegments] = useState([])
+  const paragraph = useMemo(() => {
+    const last = paragraphSegments.at(-1)
+    return typeof last?.text === 'string' ? last.text : ''
+  }, [paragraphSegments])
   const [loadError, setLoadError] = useState(null)
+  /** Intent: after sentence API load, open pairwise (Regenerate) vs home (first Generate). */
+  const [goPairwiseAfterSentenceLoad, setGoPairwiseAfterSentenceLoad] =
+    useState(false)
+
+  const rankedSentencesRef = useRef(rankedSentences)
+  const goPairwiseAfterSentenceLoadRef = useRef(false)
+  /** After retaking a survey, results "Continue" goes home instead of loading a new guess. */
+  const returnHomeAfterSurveyResultsRef = useRef(false)
+
+  useEffect(() => {
+    rankedSentencesRef.current = rankedSentences
+  }, [rankedSentences])
+
+  useEffect(() => {
+    goPairwiseAfterSentenceLoadRef.current = goPairwiseAfterSentenceLoad
+  }, [goPairwiseAfterSentenceLoad])
 
   const hasResume = useMemo(
     () => hasProfilerSnapshot(email),
@@ -58,6 +91,11 @@ export default function App() {
     const n = normalizeEmail(email)
     return n.length > 3 && n.includes('@')
   }, [email])
+
+  const canGenerateGuess = useMemo(
+    () => canAppendGuess(results, guesses),
+    [results, guesses],
+  )
 
   const guessesRef = useRef(guesses)
   const resultsRef = useRef(results)
@@ -76,19 +114,27 @@ export default function App() {
     if (currentScreen === SCREEN.WELCOME) return
     saveProfilerSnapshot(n, {
       currentScreen,
+      surveyHistory,
       results,
       guesses,
+      sentenceGenerations,
       sentences,
       rankedSentences,
+      rankedSentencesHistory,
+      paragraphSegments,
       paragraph,
     })
   }, [
     email,
     currentScreen,
+    surveyHistory,
     results,
     guesses,
+    sentenceGenerations,
     sentences,
     rankedSentences,
+    rankedSentencesHistory,
+    paragraphSegments,
     paragraph,
   ])
 
@@ -97,26 +143,71 @@ export default function App() {
     if (!n) return
     const data = loadProfilerSnapshot(n)
     if (!data) return
-    const screen = SCREEN_SET.has(data.currentScreen)
-      ? data.currentScreen
-      : SCREEN.WELCOME
     setEmail(data.email ?? n)
-    setScreen(screen)
-    setResults({
-      schwartz: null,
-      bigfive: null,
-      darktriad: null,
-      ncs: null,
-      ...(data.results ?? {}),
-    })
+    setScreen(SCREEN.HOME)
+    const migrated = migrateProfilerSnapshotData(data)
+    setSurveyHistory(migrated.surveyHistory)
     setGuesses(Array.isArray(data.guesses) ? data.guesses : [])
-    setSentences(Array.isArray(data.sentences) ? data.sentences : [])
-    setRankedSentences(
-      Array.isArray(data.rankedSentences) ? data.rankedSentences : [],
-    )
-    setParagraph(typeof data.paragraph === 'string' ? data.paragraph : '')
+    setSentenceGenerations(migrated.sentenceGenerations)
+    setRankedSentences(migrated.rankedSentences)
+    setRankedSentencesHistory(migrated.rankedSentencesHistory)
+    setParagraphSegments(migrated.paragraphSegments)
+    setGoPairwiseAfterSentenceLoad(false)
+    returnHomeAfterSurveyResultsRef.current = false
     setLoadError(null)
   }, [email])
+
+  const goHome = useCallback(() => {
+    setLoadError(null)
+    returnHomeAfterSurveyResultsRef.current = false
+    setScreen(SCREEN.HOME)
+  }, [])
+
+  const continueFromSurveyResults = useCallback(() => {
+    setLoadError(null)
+    if (returnHomeAfterSurveyResultsRef.current) {
+      returnHomeAfterSurveyResultsRef.current = false
+      setScreen(SCREEN.HOME)
+    } else {
+      setScreen(SCREEN.LOADING_GUESS)
+    }
+  }, [])
+
+  const takeSurvey = useCallback((kind) => {
+    setLoadError(null)
+    returnHomeAfterSurveyResultsRef.current = false
+    const next =
+      kind === 'schwartz'
+        ? SCREEN.SCHWARTZ
+        : kind === 'bigfive'
+          ? SCREEN.BIGFIVE
+          : kind === 'darktriad'
+            ? SCREEN.DARKTRIAD
+            : SCREEN.NCS
+    setScreen(next)
+  }, [])
+
+  /** Re-open survey; previous runs remain in surveyHistory (append-only). */
+  const retakeSurvey = useCallback((kind) => {
+    setLoadError(null)
+    returnHomeAfterSurveyResultsRef.current = true
+    switch (kind) {
+      case 'schwartz':
+        setScreen(SCREEN.SCHWARTZ)
+        break
+      case 'bigfive':
+        setScreen(SCREEN.BIGFIVE)
+        break
+      case 'darktriad':
+        setScreen(SCREEN.DARKTRIAD)
+        break
+      case 'ncs':
+        setScreen(SCREEN.NCS)
+        break
+      default:
+        break
+    }
+  }, [])
 
   const beginFresh = useCallback(() => {
     const n = normalizeEmail(email)
@@ -124,17 +215,20 @@ export default function App() {
     clearProfilerSnapshot(n)
     setLoadError(null)
     setRetryKey(0)
-    setResults({
-      schwartz: null,
-      bigfive: null,
-      darktriad: null,
-      ncs: null,
+    setGoPairwiseAfterSentenceLoad(false)
+    returnHomeAfterSurveyResultsRef.current = false
+    setSurveyHistory({
+      schwartz: [],
+      bigfive: [],
+      darktriad: [],
+      ncs: [],
     })
     setGuesses([])
-    setSentences([])
+    setSentenceGenerations([])
     setRankedSentences([])
-    setParagraph('')
-    setScreen(SCREEN.SCHWARTZ)
+    setRankedSentencesHistory([])
+    setParagraphSegments([])
+    setScreen(SCREEN.HOME)
   }, [email])
 
   const retry = useCallback(() => {
@@ -142,151 +236,88 @@ export default function App() {
     setRetryKey((k) => k + 1)
   }, [])
 
-  const skipLoadingGuess1 = useCallback(() => {
+  /** One placeholder guess row (does not replace existing rated rows). */
+  const skipLoadingGuess = useCallback(() => {
     setLoadError(null)
-    setGuesses((prev) => (prev.length >= 1 ? prev : [SKIPPED_GUESS]))
-    setScreen(SCREEN.BIGFIVE)
-  }, [])
-
-  const skipLoadingGuess2 = useCallback(() => {
-    setLoadError(null)
-    setGuesses((prev) => {
-      if (prev.length >= 2) return prev
-      if (prev.length === 1) return [...prev, SKIPPED_GUESS]
-      return [SKIPPED_GUESS, SKIPPED_GUESS]
-    })
-    setScreen(SCREEN.DARKTRIAD)
-  }, [])
-
-  const skipLoadingGuess3 = useCallback(() => {
-    setLoadError(null)
-    setGuesses((prev) => {
-      if (prev.length >= 3) return prev
-      const next = [...prev]
-      while (next.length < 2) next.push(SKIPPED_GUESS)
-      return [...next, SKIPPED_GUESS]
-    })
-    setScreen(SCREEN.NCS)
-  }, [])
-
-  const skipLoadingGuess4 = useCallback(() => {
-    setLoadError(null)
-    setGuesses((prev) => {
-      if (prev.length >= 4) return prev
-      const next = [...prev]
-      while (next.length < 3) next.push(SKIPPED_GUESS)
-      return [...next, SKIPPED_GUESS]
-    })
-    setSentences(fallbackSentences)
-    setScreen(SCREEN.PAIRWISE)
+    setGuesses((prev) => [...prev, SKIPPED_GUESS])
+    setScreen(SCREEN.HOME)
   }, [])
 
   const skipLoadingSentences = useCallback(() => {
     setLoadError(null)
-    setSentences(fallbackSentences)
-    setScreen(SCREEN.PAIRWISE)
+    setGoPairwiseAfterSentenceLoad(false)
+    if (rankedSentences.length > 0) {
+      setRankedSentencesHistory((h) => [
+        {
+          order: [...rankedSentences],
+          savedAt: new Date().toISOString(),
+          kind: 'superseded',
+        },
+        ...h,
+      ])
+      setRankedSentences([])
+    }
+    setSentenceGenerations((g) => [
+      ...g,
+      {
+        lines: fallbackSentences,
+        savedAt: new Date().toISOString(),
+      },
+    ])
+    setScreen(SCREEN.HOME)
+  }, [rankedSentences])
+
+  const startSentenceGeneration = useCallback((goToPairwiseAfterLoad = false) => {
+    setLoadError(null)
+    setGoPairwiseAfterSentenceLoad(goToPairwiseAfterLoad)
+    setRetryKey((k) => k + 1)
+    setScreen(SCREEN.LOADING_SENTENCES)
+  }, [])
+
+  /** Append-only: each generation is a new segment (no overwriting). */
+  const commitParagraph = useCallback((next) => {
+    const nextStr = typeof next === 'string' ? next : ''
+    setParagraphSegments((s) => [
+      ...s,
+      { text: nextStr, savedAt: new Date().toISOString() },
+    ])
+  }, [])
+
+  const startGuessGenerationFromHome = useCallback(() => {
+    if (!canAppendGuess(results, guesses)) return
+    setLoadError(null)
+    setRetryKey((k) => k + 1)
+    setScreen(SCREEN.LOADING_GUESS)
+  }, [results, guesses])
+
+  /** Drop unrated tail, then loading will append a new statement (does not remove rated rows). */
+  const regeneratePendingGuess = useCallback(() => {
+    setLoadError(null)
+    setGuesses((prev) => {
+      if (prev.length === 0) return prev
+      const last = prev[prev.length - 1]
+      if (typeof last?.accuracy === 'number') return prev
+      return prev.slice(0, -1)
+    })
+    setRetryKey((k) => k + 1)
+    setScreen(SCREEN.LOADING_GUESS)
   }, [])
 
   useEffect(() => {
-    if (currentScreen !== SCREEN.LOADING_GUESS_1) return
+    if (currentScreen !== SCREEN.LOADING_GUESS) return
     const ac = new AbortController()
     ;(async () => {
       try {
         const r = resultsRef.current
-        const text = await callAnthropic(buildGuess1Prompt(r.schwartz))
-        if (ac.signal.aborted) return
-        setGuesses((prev) => {
-          if (prev.length >= 1) return prev
-          return [...prev, { statement: text, accuracy: null }]
-        })
-        setScreen(SCREEN.GUESS_1)
-      } catch (e) {
-        if (ac.signal.aborted) return
-        setLoadError(e instanceof Error ? e.message : 'Request failed')
-      }
-    })()
-    return () => ac.abort()
-  }, [currentScreen, callAnthropic, retryKey])
-
-  useEffect(() => {
-    if (currentScreen !== SCREEN.LOADING_GUESS_2) return
-    const ac = new AbortController()
-    ;(async () => {
-      try {
-        const r = resultsRef.current
-        const g = guessesRef.current
+        const prior = guessesRef.current.filter(
+          (x) => x && typeof x.accuracy === 'number',
+        )
         const text = await callAnthropic(
-          buildGuess2Prompt({
-            schwartz: r.schwartz,
-            bigfive: r.bigfive,
-            guesses: g,
-          }),
+          buildIncrementalGuessPrompt(r, prior),
         )
         if (ac.signal.aborted) return
-        setGuesses((prev) => {
-          if (prev.length >= 2) return prev
-          return [...prev, { statement: text, accuracy: null }]
-        })
-        setScreen(SCREEN.GUESS_2)
-      } catch (e) {
-        if (ac.signal.aborted) return
-        setLoadError(e instanceof Error ? e.message : 'Request failed')
-      }
-    })()
-    return () => ac.abort()
-  }, [currentScreen, callAnthropic, retryKey])
-
-  useEffect(() => {
-    if (currentScreen !== SCREEN.LOADING_GUESS_3) return
-    const ac = new AbortController()
-    ;(async () => {
-      try {
-        const r = resultsRef.current
-        const g = guessesRef.current
-        const text = await callAnthropic(
-          buildGuess3Prompt({
-            schwartz: r.schwartz,
-            bigfive: r.bigfive,
-            darktriad: r.darktriad,
-            guesses: g,
-          }),
-        )
-        if (ac.signal.aborted) return
-        setGuesses((prev) => {
-          if (prev.length >= 3) return prev
-          return [...prev, { statement: text, accuracy: null }]
-        })
-        setScreen(SCREEN.GUESS_3)
-      } catch (e) {
-        if (ac.signal.aborted) return
-        setLoadError(e instanceof Error ? e.message : 'Request failed')
-      }
-    })()
-    return () => ac.abort()
-  }, [currentScreen, callAnthropic, retryKey])
-
-  useEffect(() => {
-    if (currentScreen !== SCREEN.LOADING_GUESS_4) return
-    const ac = new AbortController()
-    ;(async () => {
-      try {
-        const r = resultsRef.current
-        const g = guessesRef.current
-        const text = await callAnthropic(
-          buildGuess4Prompt({
-            schwartz: r.schwartz,
-            bigfive: r.bigfive,
-            darktriad: r.darktriad,
-            ncs: r.ncs,
-            guesses: g,
-          }),
-        )
-        if (ac.signal.aborted) return
-        setGuesses((prev) => {
-          if (prev.length >= 4) return prev
-          return [...prev, { statement: text, accuracy: null }]
-        })
-        setScreen(SCREEN.GUESS_4)
+        setGuesses((prev) => [...prev, { statement: text, accuracy: null }])
+        setScreen(SCREEN.GUESS)
       } catch (e) {
         if (ac.signal.aborted) return
         setLoadError(e instanceof Error ? e.message : 'Request failed')
@@ -302,13 +333,14 @@ export default function App() {
       try {
         const r = resultsRef.current
         const g = guessesRef.current
+        const rated = g.filter((x) => typeof x?.accuracy === 'number')
         const text = await callAnthropic(
           buildSentencesPrompt({
             schwartz: r.schwartz,
             bigfive: r.bigfive,
             darktriad: r.darktriad,
             ncs: r.ncs,
-            guesses: g,
+            guesses: rated,
           }),
         )
         if (ac.signal.aborted) return
@@ -317,8 +349,27 @@ export default function App() {
           setLoadError('No sentences returned. Try again.')
           return
         }
-        setSentences(lines)
-        setScreen(SCREEN.PAIRWISE)
+        const prevRanked = rankedSentencesRef.current
+        if (prevRanked.length > 0) {
+          setRankedSentencesHistory((h) => [
+            {
+              order: [...prevRanked],
+              savedAt: new Date().toISOString(),
+              kind: 'superseded',
+            },
+            ...h,
+          ])
+          setRankedSentences([])
+        }
+        setSentenceGenerations((g) => [
+          ...g,
+          { lines, savedAt: new Date().toISOString() },
+        ])
+        const next = goPairwiseAfterSentenceLoadRef.current
+          ? SCREEN.PAIRWISE
+          : SCREEN.HOME
+        setGoPairwiseAfterSentenceLoad(false)
+        setScreen(next)
       } catch (e) {
         if (ac.signal.aborted) return
         setLoadError(e instanceof Error ? e.message : 'Request failed')
@@ -370,11 +421,37 @@ export default function App() {
         />
       )}
 
+      {currentScreen === SCREEN.HOME && (
+        <HomeScreen
+          results={results}
+          surveyHistory={surveyHistory}
+          guesses={guesses}
+          sentences={sentences}
+          sentenceGenerations={sentenceGenerations}
+          rankedSentences={rankedSentences}
+          setRankedSentences={setRankedSentences}
+          rankedSentencesHistory={rankedSentencesHistory}
+          paragraph={paragraph}
+          commitParagraph={commitParagraph}
+          paragraphSegments={paragraphSegments}
+          callAnthropic={callAnthropic}
+          onTakeSurvey={takeSurvey}
+          onRetakeSurvey={retakeSurvey}
+          canGenerateGuess={canGenerateGuess}
+          onGenerateGuess={startGuessGenerationFromHome}
+          onGenerateSentences={startSentenceGeneration}
+          onContinuePairwise={() => {
+            setLoadError(null)
+            setScreen(SCREEN.PAIRWISE)
+          }}
+        />
+      )}
+
       {currentScreen === SCREEN.SCHWARTZ && (
         <SchwartzSurvey
           onComplete={(scores) => {
             setLoadError(null)
-            setResults((r) => ({ ...r, schwartz: scores }))
+            setSurveyHistory((h) => appendSurveyRun(h, 'schwartz', scores))
             setScreen(SCREEN.RESULTS_SCHWARTZ)
           }}
         />
@@ -385,39 +462,42 @@ export default function App() {
           title="Schwartz Values"
           kind="schwartz"
           data={results.schwartz}
-          onContinue={() => {
-            setLoadError(null)
-            setScreen(SCREEN.LOADING_GUESS_1)
-          }}
+          onContinue={continueFromSurveyResults}
         />
       )}
 
-      {currentScreen === SCREEN.LOADING_GUESS_1 &&
+      {currentScreen === SCREEN.LOADING_GUESS &&
         renderLoad('reading', {
-          onNext: skipLoadingGuess1,
-          label: 'Go to next survey',
+          onNext: skipLoadingGuess,
+          label: 'Skip to home',
         })}
 
-      {currentScreen === SCREEN.GUESS_1 && guesses[0]?.statement && (
-        <GuessScreen
-          key="guess-1"
-          statement={guesses[0].statement}
-          onComplete={(accuracy) => {
-            setGuesses((prev) => {
-              const next = [...prev]
-              next[0] = { ...next[0], accuracy }
-              return next
-            })
-            setScreen(SCREEN.BIGFIVE)
-          }}
-        />
-      )}
+      {currentScreen === SCREEN.GUESS &&
+        guesses.length > 0 &&
+        guesses[guesses.length - 1]?.statement && (
+          <GuessScreen
+            key={`guess-${guesses.length - 1}-${guesses[guesses.length - 1].statement}`}
+            statement={guesses[guesses.length - 1].statement}
+            onGuessAgain={regeneratePendingGuess}
+            continueLabel="Continue to home"
+            onComplete={(accuracy) => {
+              setGuesses((prev) => {
+                const next = [...prev]
+                const i = next.length - 1
+                next[i] = { ...next[i], accuracy }
+                return next
+              })
+              setLoadError(null)
+              setScreen(SCREEN.HOME)
+            }}
+          />
+        )}
 
       {currentScreen === SCREEN.BIGFIVE && (
         <BigFiveSurvey
           onComplete={(scores) => {
             setLoadError(null)
-            setResults((r) => ({ ...r, bigfive: scores }))
+            setSurveyHistory((h) => appendSurveyRun(h, 'bigfive', scores))
             setScreen(SCREEN.RESULTS_BIGFIVE)
           }}
         />
@@ -428,31 +508,7 @@ export default function App() {
           title="Big Five"
           kind="bigfive"
           data={results.bigfive}
-          onContinue={() => {
-            setLoadError(null)
-            setScreen(SCREEN.LOADING_GUESS_2)
-          }}
-        />
-      )}
-
-      {currentScreen === SCREEN.LOADING_GUESS_2 &&
-        renderLoad('reading', {
-          onNext: skipLoadingGuess2,
-          label: 'Go to next survey',
-        })}
-
-      {currentScreen === SCREEN.GUESS_2 && guesses[1]?.statement && (
-        <GuessScreen
-          key="guess-2"
-          statement={guesses[1].statement}
-          onComplete={(accuracy) => {
-            setGuesses((prev) => {
-              const next = [...prev]
-              next[1] = { ...next[1], accuracy }
-              return next
-            })
-            setScreen(SCREEN.DARKTRIAD)
-          }}
+          onContinue={continueFromSurveyResults}
         />
       )}
 
@@ -460,7 +516,7 @@ export default function App() {
         <DarkTriadSurvey
           onComplete={(scores) => {
             setLoadError(null)
-            setResults((r) => ({ ...r, darktriad: scores }))
+            setSurveyHistory((h) => appendSurveyRun(h, 'darktriad', scores))
             setScreen(SCREEN.RESULTS_DARKTRIAD)
           }}
         />
@@ -471,31 +527,7 @@ export default function App() {
           title="Dark Triad"
           kind="darktriad"
           data={results.darktriad}
-          onContinue={() => {
-            setLoadError(null)
-            setScreen(SCREEN.LOADING_GUESS_3)
-          }}
-        />
-      )}
-
-      {currentScreen === SCREEN.LOADING_GUESS_3 &&
-        renderLoad('reading', {
-          onNext: skipLoadingGuess3,
-          label: 'Go to next survey',
-        })}
-
-      {currentScreen === SCREEN.GUESS_3 && guesses[2]?.statement && (
-        <GuessScreen
-          key="guess-3"
-          statement={guesses[2].statement}
-          onComplete={(accuracy) => {
-            setGuesses((prev) => {
-              const next = [...prev]
-              next[2] = { ...next[2], accuracy }
-              return next
-            })
-            setScreen(SCREEN.NCS)
-          }}
+          onContinue={continueFromSurveyResults}
         />
       )}
 
@@ -503,7 +535,7 @@ export default function App() {
         <NCSSurvey
           onComplete={(score) => {
             setLoadError(null)
-            setResults((r) => ({ ...r, ncs: score }))
+            setSurveyHistory((h) => appendSurveyRun(h, 'ncs', score))
             setScreen(SCREEN.RESULTS_NCS)
           }}
         />
@@ -514,32 +546,7 @@ export default function App() {
           title="Need for Cognition"
           kind="ncs"
           data={results.ncs}
-          onContinue={() => {
-            setLoadError(null)
-            setScreen(SCREEN.LOADING_GUESS_4)
-          }}
-        />
-      )}
-
-      {currentScreen === SCREEN.LOADING_GUESS_4 &&
-        renderLoad('reading', {
-          onNext: skipLoadingGuess4,
-          label: 'Continue to ranking',
-        })}
-
-      {currentScreen === SCREEN.GUESS_4 && guesses[3]?.statement && (
-        <GuessScreen
-          key="guess-4"
-          statement={guesses[3].statement}
-          onComplete={(accuracy) => {
-            setGuesses((prev) => {
-              const next = [...prev]
-              next[3] = { ...next[3], accuracy }
-              return next
-            })
-            setLoadError(null)
-            setScreen(SCREEN.LOADING_SENTENCES)
-          }}
+          onContinue={continueFromSurveyResults}
         />
       )}
 
@@ -551,22 +558,21 @@ export default function App() {
 
       {currentScreen === SCREEN.PAIRWISE && sentences.length > 0 && (
         <PairwiseRanker
+          key={sentences.join('\u0000')}
           sentences={sentences}
+          onGoHome={goHome}
           onComplete={(ranked) => {
+            setRankedSentencesHistory((h) => [
+              {
+                order: [...ranked],
+                savedAt: new Date().toISOString(),
+                kind: 'pairwise',
+              },
+              ...h,
+            ])
             setRankedSentences(ranked)
-            setScreen(SCREEN.PROFILE)
+            setScreen(SCREEN.HOME)
           }}
-        />
-      )}
-
-      {currentScreen === SCREEN.PROFILE && (
-        <Profile
-          results={results}
-          guesses={guesses}
-          rankedSentences={rankedSentences}
-          paragraph={paragraph}
-          setParagraph={setParagraph}
-          callAnthropic={callAnthropic}
         />
       )}
     </div>

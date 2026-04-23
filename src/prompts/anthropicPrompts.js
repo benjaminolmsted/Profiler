@@ -1,3 +1,14 @@
+/**
+ * Shared guidance for AI insight guesses, self-description sentences, and profile paragraphs.
+ * Edit in one place so all three flows stay aligned.
+ */
+export const WRITING_STYLE_RULES = `Writing style (apply to everything you write):
+- Use plain, concrete language: short sentences, everyday words, no filler or jargon for show.
+- Be specific and grounded; avoid generic compliments, vague abstractions, and stock therapist phrases.
+- Sound like a thoughtful human, not a template or chatbot; no meta-commentary about “the profile” or the task.
+- Prefer vivid, falsifiable claims over hedging; if you hedge, keep it minimal and honest.
+- Do not use the characters or words that follow after the colon: - , and but`
+
 function fmtSchwartz(s) {
   return Object.entries(s)
     .map(([k, v]) => `${k}: ${v.toFixed(2)}/6`)
@@ -16,67 +27,59 @@ function fmtDarkTriad(d) {
     .join('\n')
 }
 
-export function buildGuess1Prompt(schwartz) {
-  return `Here are someone's Schwartz Values Survey scores:
-${fmtSchwartz(schwartz)}
-
-Generate a single short statement about this person that is a genuine insight — specific and mildly surprising, not obvious from the scores alone. Start with "You probably..." Return only the statement, nothing else. Maximum 20 words.`
+function scoreBlocks(results) {
+  const { schwartz, bigfive, darktriad, ncs } = results
+  const parts = []
+  if (schwartz) parts.push(`Schwartz Values:\n${fmtSchwartz(schwartz)}`)
+  if (bigfive) parts.push(`Big Five:\n${fmtBigFive(bigfive)}`)
+  if (darktriad) parts.push(`Dark Triad:\n${fmtDarkTriad(darktriad)}`)
+  if (typeof ncs === 'number') {
+    parts.push(`Need for Cognition: ${ncs.toFixed(2)}/9`)
+  }
+  return parts.join('\n\n')
 }
 
-export function buildGuess2Prompt({ schwartz, bigfive, guesses }) {
-  const prev = guesses[0]
-  return `Here are someone's psychological scores so far:
+/**
+ * `guesses` = existing rows before appending the next; each must already be rated,
+ * except the API is never called with an unrated trailing row (caller pops first).
+ */
+export function buildIncrementalGuessPrompt(results, guesses) {
+  const prev = (guesses || [])
+    .filter((g) => g && typeof g.accuracy === 'number')
+    .map(
+      (g, i) =>
+        `${i + 1}. "${g.statement}" — they rated this ${g.accuracy}/5 accuracy`,
+    )
+    .join('\n')
 
-Schwartz Values:
-${fmtSchwartz(schwartz)}
-Big Five:
-${fmtBigFive(bigfive)}
+  const profile = scoreBlocks(results)
+  const prevBlock = prev || '(none yet)'
 
-Previous guess: "${prev.statement}" — they rated this ${prev.accuracy}/5 accuracy.
+  return `Here is psychological data gathered so far:
 
-Generate one new statement about this person. If the previous guess scored 1-2, try a completely different angle. Start with "You probably..." Return only the statement. Maximum 20 words.`
-}
+${profile}
 
-export function buildGuess3Prompt({ schwartz, bigfive, darktriad, guesses }) {
-  const g = guesses
-  return `Here are someone's psychological scores so far:
+Previous rated guesses:
+${prevBlock}
 
-Schwartz Values:
-${fmtSchwartz(schwartz)}
-Big Five:
-${fmtBigFive(bigfive)}
-Dark Triad:
-${fmtDarkTriad(darktriad)}
+${WRITING_STYLE_RULES}
 
-Previous guesses:
-1. "${g[0].statement}" — rated ${g[0].accuracy}/5
-2. "${g[1].statement}" — rated ${g[1].accuracy}/5
-
-Generate one new statement. Avoid territory covered by previous guesses. Start with "You probably..." Return only the statement. Maximum 20 words.`
-}
-
-export function buildGuess4Prompt({ schwartz, bigfive, darktriad, ncs, guesses }) {
-  const g = guesses
-  return `Here are someone's complete psychological scores:
-
-Schwartz Values:
-${fmtSchwartz(schwartz)}
-Big Five:
-${fmtBigFive(bigfive)}
-Dark Triad:
-${fmtDarkTriad(darktriad)}
-Need for Cognition: ${ncs.toFixed(2)}/9
-
-Previous guesses:
-1. "${g[0].statement}" — rated ${g[0].accuracy}/5
-2. "${g[1].statement}" — rated ${g[1].accuracy}/5
-3. "${g[2].statement}" — rated ${g[2].accuracy}/5
-
-Generate one final guess. Make it the most specific and personal of the four. Start with "You probably..." Return only the statement. Maximum 20 words.`
+Generate one new short statement about this person — a genuine insight, specific. Each sentence should be an atomic claim. Do not make multiple claims. If an earlier guess was rated 1–2, try a clearly different angle. Avoid repeating the same territory as previous guesses. Start with "You probably..." Return only the statement, nothing else. Maximum 20 words.`
 }
 
 export function buildSentencesPrompt({ schwartz, bigfive, darktriad, ncs, guesses }) {
-  const g = guesses
+  const g = Array.isArray(guesses) ? guesses : []
+  const guessLines = g
+    .map((guess, i) => {
+      if (!guess || typeof guess.statement !== 'string') {
+        return `${i + 1}. (not available)`
+      }
+      const a =
+        typeof guess.accuracy === 'number' ? `${guess.accuracy}/5` : '—'
+      return `${i + 1}. "${guess.statement}" — they rated this ${a}`
+    })
+    .join('\n')
+  const nGuesses = g.length
   return `Here is a complete psychological profile of someone:
 
 Schwartz Values:
@@ -87,13 +90,12 @@ Dark Triad:
 ${fmtDarkTriad(darktriad)}
 Need for Cognition: ${ncs.toFixed(2)}/9
 
-During profiling, I made four guesses about them:
-1. "${g[0].statement}" — they rated this ${g[0].accuracy}/5
-2. "${g[1].statement}" — they rated this ${g[1].accuracy}/5
-3. "${g[2].statement}" — they rated this ${g[2].accuracy}/5
-4. "${g[3].statement}" — they rated this ${g[3].accuracy}/5
+During profiling, I made ${nGuesses} guesses about them:
+${guessLines}
 
-Write exactly 10 sentences this person could use to describe themselves to a stranger they might deeply connect with. Requirements:
+${WRITING_STYLE_RULES}
+
+Write exactly 5 simple sentences this person could use to describe themselves to a stranger. Requirements:
 - Each sentence must be standalone and specific to this person
 - Derived from the scores and guess accuracy — not generic
 - First person, present tense
@@ -101,7 +103,9 @@ Write exactly 10 sentences this person could use to describe themselves to a str
 - Honest, including edges and contradictions
 - Must not sound like AI wrote them
 - Do not number them
-Return only the 10 sentences, one per line, nothing else.`
+- Each sentence should be an atomic claim.
+- Do not make multiple claims per sentence.
+Return only the 5 sentences, one per line, nothing else.`
 }
 
 function guessLine(g, i) {
@@ -120,7 +124,7 @@ export function buildParagraphPrompt(
   const ranked = (Array.isArray(rankedSentences) ? rankedSentences : [])
     .map((s, i) => `${i + 1}. ${s}`)
     .join('\n')
-  const guessBlock = [0, 1, 2, 3].map((i) => guessLine(g[i], i)).join('\n')
+  const guessBlock = g.map((row, i) => guessLine(row, i)).join('\n')
   return `Here is someone's complete psychological profile:
 
 Schwartz Values:
@@ -137,5 +141,7 @@ ${ranked || '(none)'}
 Guesses and accuracy:
 ${guessBlock}
 
-Write a single paragraph this person could share with someone they might deeply connect with. It should be honest, specific to this person, and must not sound like AI wrote it. Lead with what ranked highest. Do not use the sentences verbatim — rewrite in a natural voice. Return only the paragraph, nothing else.`
+${WRITING_STYLE_RULES}
+
+Write a single paragraph this person could share with a stranger. It should be honest, specific to this person, descriptive and use simple sentence construction. Use all the data given, and write the paragraph from scratch. Each sentence should be an atomic claim. Do not make multiple claims per sentence. Return only the paragraph, nothing else.`
 }

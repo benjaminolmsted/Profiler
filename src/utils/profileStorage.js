@@ -20,11 +20,15 @@ export function storageKeyForEmail(email) {
  * @param {string} email
  * @param {object} snapshot
  * @param {string} snapshot.currentScreen
- * @param {object} snapshot.results
+ * @param {object} snapshot.results — derived latest for legacy readers
+ * @param {object} [snapshot.surveyHistory] — append-only survey runs
  * @param {unknown[]} snapshot.guesses
- * @param {string[]} snapshot.sentences
+ * @param {string[]} snapshot.sentences — derived latest sentence lines
+ * @param {{ lines: string[], savedAt: string }[]} [snapshot.sentenceGenerations]
  * @param {string[]} snapshot.rankedSentences
- * @param {string} snapshot.paragraph
+ * @param {{ order: string[], savedAt: string, kind?: string }[]} [snapshot.rankedSentencesHistory]
+ * @param {{ text: string, savedAt: string }[]} [snapshot.paragraphSegments]
+ * @param {string} snapshot.paragraph — derived latest paragraph text
  */
 export function saveProfilerSnapshot(email, snapshot) {
   const n = normalizeEmail(email)
@@ -36,10 +40,14 @@ export function saveProfilerSnapshot(email, snapshot) {
     email: n,
     currentScreen: snapshot.currentScreen,
     results: snapshot.results,
+    surveyHistory: snapshot.surveyHistory ?? null,
     guesses: snapshot.guesses,
     sentences: snapshot.sentences,
+    sentenceGenerations: snapshot.sentenceGenerations ?? [],
     rankedSentences: snapshot.rankedSentences,
+    rankedSentencesHistory: snapshot.rankedSentencesHistory ?? [],
     paragraph: snapshot.paragraph ?? '',
+    paragraphSegments: snapshot.paragraphSegments ?? [],
     savedAt: new Date().toISOString(),
   }
   try {

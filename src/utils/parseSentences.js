@@ -5,5 +5,5 @@ export function parseSentenceLines(text) {
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter(Boolean)
-    .slice(0, 10)
+    .slice(0, 5)
 }
